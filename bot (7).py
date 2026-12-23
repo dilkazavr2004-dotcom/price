@@ -70,7 +70,7 @@ async def is_admin(bot, chat_id, user_id):
     return member.status in ("creator", "administrator")
 
 def keyboard(*buttons):
-    return Kb(inline_keyboard=[[Btn(text=t, callback_data=d) for t, d in buttons]])
+    return column(buttons)  # по одной в строке: двуязычный текст не обрезается
 
 def card(o):
     status = {"new": "🕓 в работе", "done": "❓ ждёт подтверждения продавца",
@@ -86,18 +86,18 @@ def card(o):
 def buttons(o):
     i = o["id"]
     if o["status"] == "new":
-        return keyboard(("Выполнено", f"done:{i}"), ("Отменить", f"cancel:{i}"))
+        return keyboard(("Выполнено / Done", f"done:{i}"), ("Отменить / Cancel", f"cancel:{i}"))
     if o["status"] == "done":
-        return keyboard(("Подтверждаю", f"ok:{i}"), ("Вернуть в работу", f"back:{i}"))
+        return keyboard(("Подтверждаю / Confirm", f"ok:{i}"), ("Вернуть в работу / Send back", f"back:{i}"))
 
 def column(rows):
     return Kb(inline_keyboard=[[Btn(text=t, callback_data=d)] for t, d in rows])
 
-MENU = column([("🛒 Новый заказ", "m:order"), ("💸 Оплатить", "m:pay"),
-               ("📊 Отчёт", "m:report"), ("📋 Прайс", "m:price"),
-               ("➕ Добавить товар", "m:add"), ("🗑 Удалить товар", "m:del"),
-               ("📁 Выгрузить историю", "m:export")])
-OWNER_KB = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📊 Все группы")]], resize_keyboard=True)
+MENU = column([("🛒 Новый заказ / New order", "m:order"), ("💸 Оплатить / Pay", "m:pay"),
+               ("📊 Отчёт / Report", "m:report"), ("📋 Прайс / Prices", "m:price"),
+               ("➕ Добавить товар / Add product", "m:add"), ("🗑 Удалить товар / Delete product", "m:del"),
+               ("📁 Выгрузить историю / Export history", "m:export")])
+OWNER_KB = ReplyKeyboardMarkup(keyboard=[[KeyboardButton(text="📊 Все группы / All groups")]], resize_keyboard=True)
 
 @dp.message(Command("menu", "start", "help"), GROUP)
 async def menu_cmd(m: Message):
@@ -110,7 +110,7 @@ def products(chat):
 async def show_products(m):
     rows = products(m.chat.id)
     if not rows:
-        return await m.answer("Прайс пуст.", reply_markup=column([("➕ Добавить товар", "m:add")]))
+        return await m.answer("Прайс пуст.", reply_markup=column([("➕ Добавить товар / Add product", "m:add")]))
     await m.answer("Выберите товар:", reply_markup=column(
         [(f"{p['name']} — {money(p['price'])}", f"new:{p['id']}") for p in rows]))
 
@@ -126,8 +126,8 @@ async def create_payment(m, seller, worker_id, amount):
     cur = add_row("payments", m.chat.id, amount=amount, seller=seller,
                   worker_id=worker_id, worker=worker)
     await m.answer(f"Оплата {money(amount)} для {escape(worker)}. Получили?",
-                   reply_markup=keyboard(("Получил", f"pay:yes:{cur.lastrowid}"),
-                                         ("Не получил", f"pay:no:{cur.lastrowid}")))
+                   reply_markup=keyboard(("Получил / Received", f"pay:yes:{cur.lastrowid}"),
+                                         ("Не получил / Not received", f"pay:no:{cur.lastrowid}")))
 
 def to_pay(chat, worker_id):
     debt = sum(r["earned"] - r["paid"] for r in balances(chat) if r["id"] == worker_id)
@@ -173,7 +173,7 @@ async def extra_button(c: CallbackQuery, bot: Bot):
         await m.edit_text("Товар удалён.")
     elif action == "who":
         await m.answer(f"К оплате: {money(to_pay(m.chat.id, number))}", reply_markup=column(
-            [("Оплатил всю сумму", f"full:{number}"), ("Другая сумма", f"part:{number}")]))
+            [("Оплатил всю сумму / Paid in full", f"full:{number}"), ("Другая сумма / Other amount", f"part:{number}")]))
     elif action == "part":
         await ask(c, "pay", "ответьте на это сообщение суммой оплаты", number)
     else:
@@ -207,7 +207,7 @@ async def prompt_reply(m: Message, bot: Bot):
         prompts.pop(key)
         await create_payment(m, m.from_user.full_name, data, amount)
 
-@dp.message(F.text == "📊 Все группы", F.chat.type == "private")
+@dp.message(F.text.in_({"📊 Все группы", "📊 Все группы / All groups"}), F.chat.type == "private")
 async def total_button(m: Message):
     await total_cmd(m)
 
@@ -317,8 +317,8 @@ async def paid_cmd(m: Message, command: CommandObject, bot: Bot):
     cur = add_row("payments", m.chat.id, amount=amount, seller=m.from_user.full_name,
                   worker_id=u.id, worker=u.full_name)
     await m.answer(f"Оплата {money(amount)} для {escape(u.full_name)}. Получили?",
-                   reply_markup=keyboard(("Получил", f"pay:yes:{cur.lastrowid}"),
-                                         ("Не получил", f"pay:no:{cur.lastrowid}")))
+                   reply_markup=keyboard(("Получил / Received", f"pay:yes:{cur.lastrowid}"),
+                                         ("Не получил / Not received", f"pay:no:{cur.lastrowid}")))
 
 @dp.callback_query(F.data.startswith("pay:"))
 async def pay_button(c: CallbackQuery):
@@ -416,7 +416,7 @@ async def migrate(m: Message):
 async def main():
     logging.basicConfig(level=logging.INFO)
     bot = Bot(os.environ["BOT_TOKEN"], default=DefaultBotProperties(parse_mode="HTML"))
-    await bot.set_my_commands([BotCommand(command="menu", description="Открыть меню")])
+    await bot.set_my_commands([BotCommand(command="menu", description="Открыть меню / Open menu")])
     await dp.start_polling(bot)
 
 if __name__ == "__main__":

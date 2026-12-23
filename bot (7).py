@@ -26,6 +26,16 @@ CREATE TABLE IF NOT EXISTS products(
   id INTEGER PRIMARY KEY, chat INTEGER, price INTEGER, name TEXT);
 CREATE TABLE IF NOT EXISTS chats(id INTEGER PRIMARY KEY, title TEXT);
 """)
+
+# Своя нумерация (num) в каждой группе; id остаётся внутренним номером для кнопок.
+for _t in ("orders", "payments", "products"):
+    if "num" not in [r["name"] for r in db.execute(f"PRAGMA table_info({_t})")]:
+        with db:
+            db.execute("BEGIN")
+            db.execute(f"ALTER TABLE {_t} ADD COLUMN num INTEGER")
+            db.execute(f"UPDATE {_t} SET num=(SELECT COUNT(*) FROM {_t} x "
+                       f"WHERE x.chat={_t}.chat AND x.id<={_t}.id)")
+
 OWNER_ID = int(os.getenv("OWNER_ID", "0"))
 used_menus = set()
 prompts = {}  # (чат, сообщение бота) -> (действие, кто спрашивал, данные)
@@ -35,6 +45,14 @@ GROUP = F.chat.type.in_({"group", "supergroup"})
 def run(sql, *args):
     with db:
         return db.execute(sql, args)
+
+def add_row(table, chat, **fields):
+    """Добавляет запись со следующим номером именно этой группы."""
+    names = ",".join(fields)
+    marks = ",".join("?" * len(fields))
+    return run(f"INSERT INTO {table}(chat,num,{names}) VALUES(?,"
+               f"(SELECT COALESCE(MAX(num),0)+1 FROM {table} WHERE chat=?),{marks})",
+               chat, chat, *fields.values())
 
 def money(k):
     return f"{k / 100:,.2f}".replace(",", " ") + " " + CUR
@@ -57,7 +75,7 @@ def keyboard(*buttons):
 def card(o):
     status = {"new": "🕓 в работе", "done": "❓ ждёт подтверждения продавца",
               "ok": "✅ подтверждён", "cancel": "❌ отменён"}[o["status"]]
-    text = (f"<b>Заказ №{o['id']}</b> — {money(o['amount'])}\n{escape(o['title'])}\n"
+    text = (f"<b>Заказ №{o['num']}</b> — {money(o['amount'])}\n{escape(o['title'])}\n"
             f"Создал: {escape(o['seller'])}\nСтатус: {status}")
     if o["worker"]:
         text += f"\nВыполнил: {escape(o['worker'])}"
@@ -105,8 +123,8 @@ async def create_payment(m, seller, worker_id, amount):
     worker = next((r["name"] for r in balances(m.chat.id) if r["id"] == worker_id), None)
     if worker is None:
         return await m.answer("Подрядчик не найден.")
-    cur = run("INSERT INTO payments(chat,amount,seller,worker_id,worker) VALUES(?,?,?,?,?)",
-              m.chat.id, amount, seller, worker_id, worker)
+    cur = add_row("payments", m.chat.id, amount=amount, seller=seller,
+                  worker_id=worker_id, worker=worker)
     await m.answer(f"Оплата {money(amount)} для {escape(worker)}. Получили?",
                    reply_markup=keyboard(("Получил", f"pay:yes:{cur.lastrowid}"),
                                          ("Не получил", f"pay:no:{cur.lastrowid}")))
@@ -179,7 +197,7 @@ async def prompt_reply(m: Message, bot: Bot):
         price = parse_amount(parts[0])
         if not price or len(parts) < 2 or len(products(m.chat.id)) >= 50:
             return await m.reply("Нужно: цена и название (в прайсе до 50 товаров). Ответьте ещё раз.")
-        run("INSERT INTO products(chat,price,name) VALUES(?,?,?)", m.chat.id, price, parts[1][:40])
+        add_row("products", m.chat.id, price=price, name=parts[1][:40])
         prompts.pop(key)
         await m.answer("Товар добавлен.", reply_markup=MENU)
     else:
@@ -215,8 +233,8 @@ async def order_cmd(m: Message, command: CommandObject, bot: Bot):
     amount = parse_amount(parts[0]) if parts else None
     if not amount or len(parts) < 2:
         return await m.reply("Пример: /order 500 Подписка на месяц")
-    cur = run("INSERT INTO orders(chat,amount,title,seller) VALUES(?,?,?,?)",
-              m.chat.id, amount, parts[1][:500], m.from_user.full_name)
+    cur = add_row("orders", m.chat.id, amount=amount, title=parts[1][:500],
+                  seller=m.from_user.full_name)
     o = run("SELECT * FROM orders WHERE id=?", cur.lastrowid).fetchone()
     await m.answer(card(o), reply_markup=buttons(o))
 
@@ -229,7 +247,7 @@ async def price_cmd(m: Message, command: CommandObject, bot: Bot):
     args = (command.args or "").split(maxsplit=2)
     if not args:
         rows = run("SELECT * FROM products WHERE chat=? ORDER BY name", m.chat.id).fetchall()
-        text = "\n".join(f"{p['id']}. {escape(p['name'])} — {money(p['price'])}" for p in rows)
+        text = "\n".join(f"{p['num']}. {escape(p['name'])} — {money(p['price'])}" for p in rows)
         return await m.answer(text or "Прайс пуст.")
     if m.sender_chat or not await is_admin(bot, m.chat.id, m.from_user.id):
         return await m.reply("Прайс меняет только продавец (админ, не анонимный).")
@@ -237,10 +255,10 @@ async def price_cmd(m: Message, command: CommandObject, bot: Bot):
         count = run("SELECT COUNT(*) FROM products WHERE chat=?", m.chat.id).fetchone()[0]
         if count >= 50:
             return await m.reply("В прайсе максимум 50 товаров.")
-        run("INSERT INTO products(chat,price,name) VALUES(?,?,?)", m.chat.id, price, args[2][:40])
+        add_row("products", m.chat.id, price=price, name=args[2][:40])
         return await m.reply("Добавлено. Список: /price")
     if args[0] == "del" and len(args) == 2 and args[1].isdecimal() and len(args[1]) < 10:
-        cur = run("DELETE FROM products WHERE id=? AND chat=?", int(args[1]), m.chat.id)
+        cur = run("DELETE FROM products WHERE num=? AND chat=?", int(args[1]), m.chat.id)
         return await m.reply("Удалено." if cur.rowcount else "Нет такого номера.")
     await m.reply("Примеры: /price add 500 Название или /price del 3")
 
@@ -255,8 +273,8 @@ async def product_button(c: CallbackQuery, bot: Bot):
     if not p or key in used_menus:
         return await c.answer("Меню устарело, отправьте /order ещё раз.", show_alert=True)
     used_menus.add(key)
-    cur = run("INSERT INTO orders(chat,amount,title,seller) VALUES(?,?,?,?)",
-              chat.id, p["price"], p["name"], c.from_user.full_name)
+    cur = add_row("orders", chat.id, amount=p["price"], title=p["name"],
+                  seller=c.from_user.full_name)
     o = run("SELECT * FROM orders WHERE id=?", cur.lastrowid).fetchone()
     await c.message.edit_text(card(o), reply_markup=buttons(o))
     await c.answer()
@@ -296,8 +314,8 @@ async def paid_cmd(m: Message, command: CommandObject, bot: Bot):
     if not amount or not target or target.from_user.is_bot:
         return await m.reply("Ответьте на сообщение подрядчика: /paid 3000")
     u = target.from_user
-    cur = run("INSERT INTO payments(chat,amount,seller,worker_id,worker) VALUES(?,?,?,?,?)",
-              m.chat.id, amount, m.from_user.full_name, u.id, u.full_name)
+    cur = add_row("payments", m.chat.id, amount=amount, seller=m.from_user.full_name,
+                  worker_id=u.id, worker=u.full_name)
     await m.answer(f"Оплата {money(amount)} для {escape(u.full_name)}. Получили?",
                    reply_markup=keyboard(("Получил", f"pay:yes:{cur.lastrowid}"),
                                          ("Не получил", f"pay:no:{cur.lastrowid}")))
@@ -385,7 +403,7 @@ async def export_cmd(m: Message):
     for table, kind in (("orders", "заказ"), ("payments", "оплата")):
         for r in run(f"SELECT * FROM {table} WHERE chat=? ORDER BY id", m.chat.id):
             title = r["title"] if table == "orders" else ""
-            w.writerow([kind, r["id"], r["created"], f"{r['amount'] / 100:.2f}".replace(".", ","),
+            w.writerow([kind, r["num"], r["created"], f"{r['amount'] / 100:.2f}".replace(".", ","),
                         r["status"], safe(r["seller"]), safe(r["worker"]), safe(title)])
     await m.answer_document(BufferedInputFile(out.getvalue().encode("utf-8-sig"), "history.csv"))
 
